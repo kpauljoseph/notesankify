@@ -1,7 +1,7 @@
 # Amendment: seamless updates and usage metrics
 
 Date: 2026-11-28
-Status: proposed, nothing here is approved
+Status: proposed. Section 2 was answered on 2026-11-28 (no); the rest is open
 Amends: `design/2026-09-13-seamless-updates-and-usage-metrics.md` and its plan
 
 The approved design stands as written until the maintainer answers each
@@ -45,6 +45,11 @@ branch in the fetch code; tests for both states.
 **Question: add the switch, default on, with the disclosure line?
 Recommended: yes. A cheaper alternative is the disclosure line alone, with
 no switch and no loss of count.**
+
+**Answer, 2026-11-28: no.** No switch and no line in the app for now. The
+approved design stands for this point: the privacy page sentence is the
+disclosure. A switch can be added in a later version through auto-update.
+Where sections 3 and 4 refer to this section, read them without it.
 
 ## 3. First-check flags for weekly and monthly users
 
