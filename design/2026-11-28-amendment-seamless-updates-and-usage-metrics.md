@@ -1,0 +1,144 @@
+# Amendment: seamless updates and usage metrics
+
+Date: 2026-11-28
+Status: proposed, nothing here is approved
+Amends: `design/2026-09-13-seamless-updates-and-usage-metrics.md` and its plan
+
+The approved design stands as written until the maintainer answers each
+question below. Sections 1 to 4 change what v1.1.0 ships. Sections 5 to 7
+correct the plan. Section 8 proposes the order of work.
+
+## 1. Backup public key
+
+Compile two minisign public keys into `pkg/updater/pubkey.go`. A payload is
+accepted if its signature verifies against either. The second private key
+is created once, never kept on the release Mac, and used only if the first
+is lost or leaked. Without it, losing the one key means every user installs
+by hand again, and this cannot be added later without that same manual
+install.
+
+Cost: a second key pair to create and store offline; a few lines and one
+more test in plan task 4.
+
+**Question: ship v1.1.0 with a backup public key? Recommended: yes.**
+
+## 2. Usage statistics switch and disclosure line
+
+Add a checkbox "Send anonymous usage statistics" (preference
+`stats.enabled`, default on) beside "Download updates automatically", with
+one line under it: "Once a day the app tells notesankify.com its version
+and operating system. Nothing identifies you."
+
+The update check and the usage signal are the same request, so "off" cannot
+mean "no request". Off means the app still checks, with the User-Agent
+`NotesAnkify` and no version or OS. The Worker already ignores that string,
+so it needs no change.
+
+What it does to the count: every install that switches it off disappears
+from the numbers, including the daily total, and there is no way to know
+how many did. Version 1.0.0 has no switch and is counted either way; the
+privacy page has to say so.
+
+Cost: a lower and less certain count; one preference, one checkbox and one
+branch in the fetch code; tests for both states.
+
+**Question: add the switch, default on, with the disclosure line?
+Recommended: yes. A cheaper alternative is the disclosure line alone, with
+no switch and no loss of count.**
+
+## 3. First-check flags for weekly and monthly users
+
+The visitor hash changes every day, so the approved design can only count
+daily installs. To count weekly and monthly users without an install ID,
+the app remembers the date of its last successful check (one local
+preference) and adds one header to the request:
+
+    X-NotesAnkify-First: week, month
+
+`week` is present when this is the install's first check in the current
+ISO week (UTC), `month` when it is the first in the current calendar month.
+On most days the header is absent. That is everything extra the app sends:
+two yes-or-no facts, no date, no identifier. The Worker adds one to a
+counter row keyed by period, OS and version. Each install sends each flag
+once per period, so no hash is involved.
+
+Limits: a reinstall or a cleared preference counts again; an install with
+statistics switched off (section 2) sends nothing.
+
+Cost: one stored date in the app; a second table, a few lines in the Worker
+and two real queries in `stats.sql`; a wider privacy sentence; changes to
+plan tasks 3, 11, 19 and 20.
+
+**Question: send the two first-check flags from v1.1.0? Recommended: yes.**
+
+## 4. Privacy page corrections
+
+The page promises "Opt-out of analytics collection" with no way to do it,
+and says nothing about the update check that version 1.0.0 already makes.
+Proposed text changes: the update-check paragraph from the approved design,
+widened to cover whatever sections 2 and 3 decide; a statement that 1.0.0
+is counted without a switch; the opt-out promise replaced by a link to
+Google's own opt-out tool. This should go live on the day the Worker is
+deployed, not with v1.1.0, because counting starts that day.
+
+Cost: one edit to the website repository, pushed by the maintainer. Whether
+to keep Google Analytics cookies, add a consent banner or move to cookieless
+analytics is a separate, later decision.
+
+**Question: correct the privacy page as above, timed with the Worker
+deploy? Recommended: yes.**
+
+## 5. The weekly and monthly queries
+
+The design says `stats.sql` has daily, weekly and monthly queries. The
+plan's file has no monthly query, and its weekly one counts install-days,
+not installs. If section 3 is yes, weekly and monthly come from the
+counters. If no, add a monthly install-days query and change the design
+sentence to say that weekly and monthly figures are averages of daily
+installs.
+
+Cost: a few lines of SQL and one sentence.
+
+**Question: correct the design sentence and `stats.sql` to say what is
+really counted? Recommended: yes.**
+
+## 6. Email forwarding and the Cloudflare move
+
+The domain uses the registrar's email forwarding (its MX and SPF records).
+That service works only on the registrar's nameservers, so the nameserver
+change in the approved design would silently stop mail to the domain. New
+step before the switch: set up Cloudflare Email Routing for the same
+addresses, verify the destinations, and let it replace the MX and SPF
+records. Also for the same step: confirm the domain's renewal before
+touching DNS, and switch on "Always Use HTTPS" at Cloudflare, since the
+Pages setting that enforces HTTPS is off.
+
+Cost: about fifteen minutes in the Cloudflare dashboard, free tier.
+
+**Question: is email forwarding on the domain still in use? If yes, add the
+Email Routing step (recommended). If no, the MX and SPF records are dropped
+in the move.**
+
+## 7. Test command and parser in plan task 19
+
+`node --test cloudflare/` and `node --test .` fail on current Node, which
+runs the folder as a file. The working commands are
+`node --test cloudflare/worker.test.mjs`, or `node --test` inside the
+folder. The plan's parser also fails its own length test; the fix on
+`feat/usage-metrics` matches any length and then cuts the fields.
+
+Cost: none.
+
+**Question: correct the plan text to match? Recommended: yes.**
+
+## 8. Order of work
+
+1. Part C first: email routing, nameserver move, Worker deploy, privacy
+   text. It is independent of the app and gives a 1.0.0 baseline from the
+   next day, before anything else changes.
+2. Merge the two finished branches, `fix/macos-folder-dialog-prompts` and
+   `ci/publish-version-on-release`.
+3. Part A on `feat/seamless-updates`, which needs the public key or keys,
+   then Part B, the rehearsal and the release.
+
+**Question: work in this order? Recommended: yes.**
