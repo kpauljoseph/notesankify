@@ -1,0 +1,13 @@
+name = "notesankify-version-ping"
+main = "worker.js"
+compatibility_date = "2026-09-01"
+
+routes = [
+  { pattern = "notesankify.com/version.json", zone_name = "notesankify.com" }
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "notesankify-pings"
+# Paste the id printed by: wrangler d1 create notesankify-pings
+database_id = ""
