@@ -102,22 +102,23 @@ Cost: a few lines of SQL and one sentence.
 **Question: correct the design sentence and `stats.sql` to say what is
 really counted? Recommended: yes.**
 
-## 6. Email forwarding and the Cloudflare move
+## 6. Mail records and the Cloudflare move
 
-The domain uses the registrar's email forwarding (its MX and SPF records).
-That service works only on the registrar's nameservers, so the nameserver
-change in the approved design would silently stop mail to the domain. New
-step before the switch: set up Cloudflare Email Routing for the same
-addresses, verify the destinations, and let it replace the MX and SPF
-records. Also for the same step: confirm the domain's renewal before
-touching DNS, and switch on "Always Use HTTPS" at Cloudflare, since the
-Pages setting that enforces HTTPS is off.
+Corrected on 2026-11-28 after the registrar's settings were read. The
+domain carries the registrar's email-forwarding MX and SPF records, but no
+forwarder is defined: they are the defaults of that setting, and no mail is
+delivered through the domain. So there is nothing to move. The approved
+design's DNS steps stay as they are, with three additions: leave the MX and
+SPF records out when the zone is created at Cloudflare, so only the four
+apex A records and the `www` CNAME remain; confirm the domain's renewal
+before touching DNS; and switch on "Always Use HTTPS" at Cloudflare, since
+the Pages setting that enforces HTTPS is off.
 
-Cost: about fifteen minutes in the Cloudflare dashboard, free tier.
+Cost: none beyond the move itself. If an address on the domain is ever
+wanted, Cloudflare Email Routing can add it later.
 
-**Question: is email forwarding on the domain still in use? If yes, add the
-Email Routing step (recommended). If no, the MX and SPF records are dropped
-in the move.**
+**Question: drop the unused MX and SPF records in the move? Recommended:
+yes.**
 
 ## 7. Test command and parser in plan task 19
 
@@ -133,8 +134,7 @@ Cost: none.
 
 ## 8. Order of work
 
-1. Part C first: email routing, nameserver move, Worker deploy, privacy
-   text. It is independent of the app and gives a 1.0.0 baseline from the
+1. Part C first: nameserver move, Worker deploy, privacy text. It is independent of the app and gives a 1.0.0 baseline from the
    next day, before anything else changes.
 2. Merge the two finished branches, `fix/macos-folder-dialog-prompts` and
    `ci/publish-version-on-release`.
