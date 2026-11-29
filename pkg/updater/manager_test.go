@@ -90,7 +90,11 @@ type eventLog struct {
 	events []updater.Event
 }
 
-func (l *eventLog) add(e updater.Event) { l.mu.Lock(); defer l.mu.Unlock(); l.events = append(l.events, e) }
+func (l *eventLog) add(e updater.Event) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, e)
+}
 func (l *eventLog) states() []updater.State {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -100,7 +104,11 @@ func (l *eventLog) states() []updater.State {
 	}
 	return out
 }
-func (l *eventLog) last() updater.Event { l.mu.Lock(); defer l.mu.Unlock(); return l.events[len(l.events)-1] }
+func (l *eventLog) last() updater.Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.events[len(l.events)-1]
+}
 
 // dayStore keeps the last check day in memory, as the GUI keeps it in the
 // app's preferences.

@@ -19,7 +19,7 @@ type fakeProbe struct {
 	freeErr  error
 }
 
-func (f fakeProbe) Executable() (string, error)     { return f.exe, f.exeErr }
+func (f fakeProbe) Executable() (string, error)      { return f.exe, f.exeErr }
 func (f fakeProbe) Writable(string) bool             { return f.writable }
 func (f fakeProbe) FreeBytes(string) (uint64, error) { return f.free, f.freeErr }
 

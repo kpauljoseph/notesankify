@@ -30,7 +30,7 @@ var _ = Describe("ZipExtractor", func() {
 		if runtime.GOOS != "windows" {
 			info, err := os.Stat(bin)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(info.Mode().Perm() & 0o100).NotTo(BeZero(), "executable bit kept")
+			Expect(info.Mode().Perm()&0o100).NotTo(BeZero(), "executable bit kept")
 		}
 	})
 
