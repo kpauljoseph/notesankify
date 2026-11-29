@@ -16,6 +16,7 @@ var _ = Describe("BrowseStartDir", func() {
 	BeforeEach(func() {
 		home = GinkgoT().TempDir()
 		GinkgoT().Setenv("HOME", home)
+		GinkgoT().Setenv("USERPROFILE", home)
 	})
 
 	It("returns the current directory when it exists", func() {

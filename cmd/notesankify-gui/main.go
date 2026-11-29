@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -25,7 +26,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kpauljoseph/notesankify/internal/anki"
@@ -44,32 +47,45 @@ const (
 	ModeBoth
 )
 
+const (
+	appID            = "com.notesankify.app"
+	prefAutoDownload = "updates.auto_download"
+	// prefLastCheckDay is the UTC day of the last successful update check,
+	// from which the first-check flags are worked out. It stays on this
+	// machine.
+	prefLastCheckDay = "updater.lastCheckDay"
+)
+
 type NotesAnkifyGUI struct {
 	// Core components
-	window        fyne.Window
-	log           *logger.Logger
-	processor     *pdf.Processor
-	scanner       *scanner.DirectoryScanner
-	ankiService   *anki.Service
-	mutex         sync.Mutex
-	logFileName   string
-	updateChecker *updater.Checker
+	window       fyne.Window
+	log          *logger.Logger
+	processor    *pdf.Processor
+	scanner      *scanner.DirectoryScanner
+	ankiService  *anki.Service
+	mutex        sync.Mutex
+	logFileName  string
+	app          fyne.App
+	updates      *updater.Manager
+	processing   atomic.Bool
+	pendingReady *updater.ReadyUpdate
 
 	// Processing settings
 	processingMode ProcessingMode
 	dimensions     models.PageDimensions
 
 	// UI components
-	dirEntry       *widget.Entry
-	rootDeckEntry  *widget.Entry
-	modeSelect     *widget.Select
-	widthEntry     *widget.Entry
-	heightEntry    *widget.Entry
-	outputDirEntry *widget.Entry
-	dimContainer   *fyne.Container
-	verboseCheck   *widget.Check
-	progress       *widget.ProgressBarInfinite
-	status         *widget.Label
+	dirEntry        *widget.Entry
+	rootDeckEntry   *widget.Entry
+	modeSelect      *widget.Select
+	widthEntry      *widget.Entry
+	heightEntry     *widget.Entry
+	outputDirEntry  *widget.Entry
+	dimContainer    *fyne.Container
+	verboseCheck    *widget.Check
+	autoUpdateCheck *widget.Check
+	progress        *widget.ProgressBarInfinite
+	status          *widget.Label
 }
 
 func NewNotesAnkifyGUI() *NotesAnkifyGUI {
@@ -79,10 +95,13 @@ func NewNotesAnkifyGUI() *NotesAnkifyGUI {
 		fmt.Printf("Warning: Failed to set up logging: %v\n", err)
 	}
 
-	notesankifyApp := app.New()
-	// Must run after app.New, which registers Fyne's default file repository.
+	notesankifyApp := app.NewWithID(appID)
+	// Must run after app.NewWithID, which registers Fyne's default file repository.
 	if err := filerepo.Register(); err != nil {
 		log.Info("Folder dialog will read directories to check them: %v", err)
+	}
+	if err := updater.RemoveLeftovers(runtime.GOOS, updater.OSProbe{}); err != nil {
+		log.Info("Could not remove the previous version's leftovers: %v", err)
 	}
 	window := notesankifyApp.NewWindow("NotesAnkify")
 	if bundledIcon := bundle.ResourceIcon256Png; err == nil {
@@ -95,16 +114,57 @@ func NewNotesAnkifyGUI() *NotesAnkifyGUI {
 		Height: utils.GOODNOTES_STANDARD_FLASHCARD_HEIGHT,
 	}
 
-	return &NotesAnkifyGUI{
+	gui := &NotesAnkifyGUI{
 		window:         window,
+		app:            notesankifyApp,
 		log:            log,
 		scanner:        scanner.New(log),
 		ankiService:    anki.NewService(log),
 		logFileName:    logFileName,
 		dimensions:     dimensions,
 		processingMode: ModeBoth, // Start with most strict mode
-		updateChecker:  updater.NewChecker(log),
 	}
+	gui.setupUpdater()
+	return gui
+}
+
+// checkDayStore keeps the day of the last successful update check in the
+// app's preferences.
+type checkDayStore struct{ prefs fyne.Preferences }
+
+func (s checkDayStore) LastCheckDay() string { return s.prefs.String(prefLastCheckDay) }
+func (s checkDayStore) SetLastCheckDay(day string) {
+	s.prefs.SetString(prefLastCheckDay, day)
+}
+
+// setupUpdater builds the update manager. Every event it emits is handed
+// to the UI goroutine.
+func (gui *NotesAnkifyGUI) setupUpdater() {
+	stageDir, err := updater.DefaultStageDir()
+	if err != nil {
+		gui.log.Info("No cache folder for updates, in-place updates disabled: %v", err)
+	}
+	opts := updater.Options{
+		PublicKeys:     updater.ReleaseKeys(),
+		StageDir:       stageDir,
+		CurrentVersion: version.Version,
+		AutoDownload: func() bool {
+			return gui.app.Preferences().BoolWithFallback(prefAutoDownload, true)
+		},
+		Log: gui.log,
+		OnEvent: func(e updater.Event) {
+			fyne.Do(func() { gui.handleUpdateEvent(e) })
+		},
+	}
+	if updater.SendsFirstFlags(updater.ManifestURL()) {
+		opts.CheckDays = checkDayStore{prefs: gui.app.Preferences()}
+	}
+	m, err := updater.NewManager(opts)
+	if err != nil {
+		gui.log.Info("Automatic updates disabled: %v", err)
+		return
+	}
+	gui.updates = m
 }
 
 func (gui *NotesAnkifyGUI) resetDimensions() {
@@ -190,6 +250,10 @@ func (gui *NotesAnkifyGUI) setupUI() {
 	gui.verboseCheck = widget.NewCheck("Verbose Logging", func(checked bool) {
 		gui.log.SetVerbose(checked)
 	})
+	gui.autoUpdateCheck = widget.NewCheck("Download updates automatically", func(checked bool) {
+		gui.app.Preferences().SetBool(prefAutoDownload, checked)
+	})
+	gui.autoUpdateCheck.SetChecked(gui.app.Preferences().BoolWithFallback(prefAutoDownload, true))
 
 	// Progress indicator
 	gui.progress = widget.NewProgressBarInfinite()
@@ -254,7 +318,7 @@ func (gui *NotesAnkifyGUI) setupUI() {
 
 	settingsInfo := gui.createInfoSection("Additional Settings",
 		"Enable verbose logging to see detailed processing information.",
-		container.NewVBox(gui.verboseCheck))
+		container.NewVBox(gui.verboseCheck, gui.autoUpdateCheck))
 	outputDirInfo := gui.createInfoSection("Output Directory",
 		"Optional: Specify where to save the processed flashcard images.\n"+
 			"If not specified, a temporary directory will be used.\n"+
@@ -431,6 +495,7 @@ func (gui *NotesAnkifyGUI) handleProcess() {
 	gui.progress.Show()
 	gui.updateStatus("Processing files...")
 
+	gui.processing.Store(true)
 	go gui.processFiles(gui.dirEntry.Text, gui.rootDeckEntry.Text)
 }
 
@@ -596,6 +661,10 @@ func (gui *NotesAnkifyGUI) handleModeChange(selected string) {
 func (gui *NotesAnkifyGUI) processFiles(sourceDir, rootDeck string) {
 	defer fyne.Do(func() {
 		gui.progress.Hide()
+		gui.processing.Store(false)
+		if gui.pendingReady != nil {
+			gui.showReadyDialog(gui.pendingReady)
+		}
 	})
 
 	report := &anki.ProcessingReport{
@@ -713,20 +782,30 @@ func (gui *NotesAnkifyGUI) startUpdateChecker() {
 }
 
 func (gui *NotesAnkifyGUI) checkForUpdates() {
-	info, err := gui.updateChecker.CheckForUpdates()
-	if err != nil {
-		gui.log.Debug("Failed to check for updates: %v", err)
+	if gui.updates == nil {
 		return
 	}
+	gui.updates.Check(context.Background())
+}
 
-	if info != nil && info.IsAvailable {
-		fyne.Do(func() {
-			gui.showUpdateDialog(info)
-		})
+// handleUpdateEvent runs on the UI goroutine.
+func (gui *NotesAnkifyGUI) handleUpdateEvent(e updater.Event) {
+	switch e.State {
+	case updater.StateLinkOnly, updater.StateFailed:
+		if e.Info != nil {
+			gui.showUpdateDialog(e.Info, e.Reason)
+		}
+	case updater.StateReady:
+		if gui.processing.Load() {
+			gui.pendingReady = e.Ready
+			return
+		}
+		gui.showReadyDialog(e.Ready)
 	}
 }
 
-func (gui *NotesAnkifyGUI) showUpdateDialog(info *updater.UpdateInfo) {
+// showUpdateDialog is the link-only dialog: the user downloads by hand.
+func (gui *NotesAnkifyGUI) showUpdateDialog(info *updater.UpdateInfo, reason string) {
 	message := fmt.Sprintf(
 		"A new version of NotesAnkify is available!\n\n"+
 			"Current version: %s\n"+
@@ -736,8 +815,13 @@ func (gui *NotesAnkifyGUI) showUpdateDialog(info *updater.UpdateInfo) {
 		info.LatestVersion,
 		info.UpdateMessage,
 	)
+	if reason != "" {
+		message += "\n\n" + reason
+	}
+	if info.ForceUpdate {
+		message = "This update is required. Please update to continue using NotesAnkify.\n\n" + message
+	}
 
-	// Create update dialog content
 	content := container.NewVBox(
 		widget.NewRichTextFromMarkdown(message),
 		container.NewHBox(
@@ -749,24 +833,58 @@ func (gui *NotesAnkifyGUI) showUpdateDialog(info *updater.UpdateInfo) {
 
 	var d dialog.Dialog
 	if info.ForceUpdate {
-		message = "This update is required. Please update to continue using NotesAnkify.\n\n" + message
-		d = dialog.NewCustom(
-			"Required Update Available",
-			"", // No dismiss button for forced updates
-			content,
-			gui.window,
-		)
+		d = dialog.NewCustomWithoutButtons("Required Update Available", content, gui.window)
 	} else {
-		d = dialog.NewCustom(
-			"Update Available",
-			"Later",
-			content,
-			gui.window,
-		)
+		d = dialog.NewCustom("Update Available", "Later", content, gui.window)
 	}
-
 	d.Resize(fyne.NewSize(500, 300))
 	d.Show()
+}
+
+// showReadyDialog offers a staged, verified update.
+func (gui *NotesAnkifyGUI) showReadyDialog(ready *updater.ReadyUpdate) {
+	gui.pendingReady = nil
+	message := fmt.Sprintf("NotesAnkify %s is ready to install.\n\n%s",
+		strings.TrimPrefix(ready.Version, "v"), ready.Message)
+	content := widget.NewRichTextFromMarkdown(message)
+
+	if ready.ForceUpdate {
+		d := dialog.NewCustom("Update required", "Restart now", content, gui.window)
+		d.SetOnClosed(gui.applyUpdate)
+		d.Resize(fyne.NewSize(500, 240))
+		d.Show()
+		return
+	}
+	d := dialog.NewCustomConfirm("Update ready", "Restart now", "Later", content, func(install bool) {
+		if install {
+			gui.applyUpdate()
+		}
+	}, gui.window)
+	d.Resize(fyne.NewSize(500, 240))
+	d.Show()
+}
+
+// applyUpdate installs the staged update off the UI goroutine and quits
+// once the new build has been started.
+func (gui *NotesAnkifyGUI) applyUpdate() {
+	if gui.updates == nil {
+		return
+	}
+	gui.status.SetText("Installing update...")
+	go func() {
+		err := gui.updates.Apply(context.Background())
+		fyne.Do(func() {
+			if err != nil && !errors.Is(err, updater.ErrRelaunch) {
+				gui.status.SetText("Ready to process files...")
+				dialog.ShowError(fmt.Errorf("the update could not be installed: %v", err), gui.window)
+				return
+			}
+			if err != nil {
+				gui.log.Info("%v", err)
+			}
+			gui.app.Quit()
+		})
+	}()
 }
 
 func (gui *NotesAnkifyGUI) openBrowser(url string) {
