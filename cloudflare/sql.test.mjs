@@ -25,13 +25,17 @@ function openDatabase() {
   return db;
 }
 
+// Rows changed by each statement the Worker ran, in order.
+const writes = [];
+
 // The same shape as the D1 binding, backed by the in-memory database.
 function binding(db) {
   return {
     prepare: (sql) => ({
       bind: (...values) => ({
         run: async () => {
-          db.prepare(sql).run(...values);
+          const result = db.prepare(sql).run(...values);
+          writes.push(Number(result.changes));
           return { success: true };
         },
       }),
@@ -72,6 +76,82 @@ test("schema.sql can be applied twice", { skip }, () => {
   db.exec(read("./schema.sql"));
   const columns = all(db, "PRAGMA table_info(pings)").map((c) => c.name);
   assert.deepEqual(columns, ["day", "visitor", "os", "arch", "version", "client", "first_week", "first_month"]);
+});
+
+test("the table has no hidden row id, so a new row is one write", { skip }, () => {
+  const db = openDatabase();
+  const table = all(db, "PRAGMA table_list").find((t) => t.name === "pings");
+  assert.equal(table.wr, 1);
+  assert.deepEqual(all(db, "PRAGMA index_list(pings)").map((i) => i.origin), ["pk"]);
+});
+
+test("a repeat on the same day writes nothing", { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T08:00:00Z") });
+  const db = openDatabase();
+  writes.length = 0;
+  await ping(db, APP, { first: "week" });
+  await ping(db, APP, { first: "week" });
+  await ping(db, APP);
+  await ping(db, LEGACY);
+  await ping(db, LEGACY);
+  assert.deepEqual(writes, [1, 0, 0, 1, 0]);
+});
+
+test("a later flag is added to the row and does not replace the earlier one", { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T08:00:00Z") });
+  const db = openDatabase();
+  await ping(db, APP, { first: "week" });
+  await ping(db, APP, { first: "month" });
+  assert.deepEqual(all(db, "SELECT first_week, first_month FROM pings"), [{ first_week: 1, first_month: 1 }]);
+  await ping(db, APP_WINDOWS, { first: "month" });
+  await ping(db, APP_WINDOWS, { first: "week" });
+  assert.deepEqual(
+    all(db, "SELECT first_week, first_month FROM pings WHERE os = 'windows'"),
+    [{ first_week: 1, first_month: 1 }],
+  );
+});
+
+test("the per-week query reports install-days, the average and the busiest day", { skip }, async (t) => {
+  const today = new Date();
+  const at = (offset) => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + offset, 12));
+  const perDay = { [-3]: 1, [-2]: 4, [-1]: 2 };
+  const db = openDatabase();
+  t.mock.timers.enable({ apis: ["Date"], now: at(-3) });
+  for (const [offset, count] of Object.entries(perDay).sort((a, b) => a[0] - b[0])) {
+    t.mock.timers.setTime(at(Number(offset)).getTime());
+    for (let i = 0; i < count; i += 1) await ping(db, LEGACY, { address: `address-${i}` });
+  }
+  t.mock.timers.reset();
+
+  // The three days may fall in one week or in two; work out what is expected.
+  const expected = new Map();
+  for (const [offset, count] of Object.entries(perDay)) {
+    const d = at(Number(offset));
+    const monday = new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86400000).toISOString().slice(0, 10);
+    expected.set(monday, [...(expected.get(monday) || []), count]);
+  }
+  const want = [...expected.entries()]
+    .map(([week_start, counts]) => ({
+      week_start,
+      install_days: counts.reduce((a, b) => a + b, 0),
+      average_per_day: Math.round((counts.reduce((a, b) => a + b, 0) / counts.length) * 10) / 10,
+      busiest_day: Math.max(...counts),
+    }))
+    .sort((a, b) => (a.week_start < b.week_start ? 1 : -1));
+  assert.deepEqual(all(db, statsQueries()["weekly-daily-average"]), want);
+});
+
+test("the weekly queries start at a Monday, so the oldest week is a whole week", { skip }, () => {
+  const db = openDatabase();
+  const cut = all(db, "SELECT date('now', 'weekday 0', '-6 days', '-77 days') AS d")[0].d;
+  assert.equal(new Date(cut + "T00:00:00Z").getUTCDay(), 1);
+  const dayBefore = new Date(new Date(cut + "T00:00:00Z").getTime() - 86400000).toISOString().slice(0, 10);
+  const insert = db.prepare("INSERT INTO pings VALUES (?, ?, 'darwin', 'arm64', '1.1.0', 'app', 1, 1)");
+  insert.run(cut, "a".repeat(32));
+  insert.run(dayBefore, "b".repeat(32));
+  const queries = statsQueries();
+  assert.deepEqual(all(db, queries["weekly-users"]), [{ week_start: cut, installs: 1 }]);
+  assert.deepEqual(all(db, queries["weekly-daily-average"]).map((r) => r.week_start), [cut]);
 });
 
 test("one install checking several times a day is one row", { skip }, async (t) => {
