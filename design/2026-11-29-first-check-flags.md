@@ -10,8 +10,9 @@ Belongs to: `design/2026-09-13-seamless-updates-and-usage-metrics.md`
 
 The Worker on `notesankify.com/version.json` stores one row per install
 per day. The value that tells installs apart is a hash of the day, the
-client address, the User-Agent and a secret salt. It changes every day on
-purpose, so rows from different days cannot be joined. That gives daily
+client address, the kind of client (app or 1.0.0, system, processor) and
+a secret salt held only in Cloudflare's secret store. It changes every
+day on purpose, so rows from different days are not linked. That gives daily
 installs and nothing else: summing a week of daily rows counts an install
 once for every day it was open.
 
@@ -69,7 +70,14 @@ This goes into the manifest fetch of the updater (plan tasks 3 and 11).
    on the next check.
 5. The header goes only to notesankify.com. Never send it to the GitHub
    API fallback or to a download URL.
-6. The User-Agent stays `NotesAnkify/<version> (<os>; <arch>)` as the
+6. The Worker counts a request only if the User-Agent is exactly
+   `NotesAnkify/<version> (<os>; <arch>)` with nothing before or after:
+   the version as `1.2.3` or `1.2.3-rc.1` (no leading `v`, at most
+   twelve characters after the hyphen), the system one of `darwin`,
+   `windows`, `linux`, the processor one of `amd64`, `arm64`. A build
+   for another platform, or a development build with another version
+   string, is not counted until the Worker's lists are extended.
+7. The User-Agent stays `NotesAnkify/<version> (<os>; <arch>)` as the
    approved design says. The Worker ignores the header from any other
    User-Agent.
 
@@ -108,13 +116,19 @@ row instead:
 - one table and one write per check, not two;
 - a counter can be pushed up without limit by anyone who repeats a
   request with the header; a column on the daily row can only be set
-  once per row, so the weekly figure can never exceed the number of
-  daily rows;
+  once per row, so the weekly figure cannot exceed the number of
+  daily rows. That is only worth something because daily rows are
+  limited too: the Worker accepts three systems, two processors and
+  a well-formed version, and builds the hash from those checked
+  fields without the version, so one address can add at most six app
+  rows and one 1.0.0 row a day. Someone with many addresses can
+  still inflate the figures; nothing short of signing requests
+  would stop that;
 - the breakdown by operating system and version comes for free, because
   the row already has them.
 
 The cost is the one the daily count already has: two installs with the
-same version, operating system and public address on the same day share
+same operating system, processor and public address on the same day share
 a row, so they count as one that day, and if both make their first check
 of the week that day, as one that week.
 
@@ -140,7 +154,7 @@ of the week that day, as one that week.
 ## Privacy
 
 The flags say whether this install checked earlier in the current week
-or month. They cannot tell two installs apart and carry nothing that
+or month. They do not tell two installs apart and carry nothing that
 lasts beyond the period. The website's privacy page describes them in
 the paragraph about the daily update check; that text has to be live
 before version 1.1.0 is released.

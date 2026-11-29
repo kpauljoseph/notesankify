@@ -6,9 +6,15 @@ file through from GitHub Pages unchanged, and counts one row per install
 per day in a D1 database.
 
 It counts version 1.0.0 as it is today, with no release: that build
-sends Go's default User-Agent (`Go-http-client/...`) and is recorded as
-`legacy`. Browsers are ignored, including the website's own request for
-the file.
+sends Go's default User-Agent (`Go-http-client/1.1` or `/2.0`) and is
+recorded as `legacy`. Browsers are ignored, including the website's own
+request for the file.
+
+Two things depend on that file being served. The app is the lesser one:
+if the request fails it asks GitHub instead. The website's home page
+fills its download buttons from the same file and has no fallback, so
+when the file is not served the buttons do nothing. Every step below
+that could stop the file is marked.
 
 ## What is stored, and what is not
 
@@ -17,7 +23,7 @@ One row per install per day, with these columns and nothing else:
 | Column | Example | Note |
 |---|---|---|
 | `day` | `2026-12-01` | UTC |
-| `visitor` | 32 hex characters | hash of day, client address, User-Agent and a secret salt |
+| `visitor` | 32 hex characters | hash of day, client address, kind of client, system, processor and a secret salt |
 | `os`, `arch` | `darwin`, `arm64` | `unknown` for 1.0.0 |
 | `version` | `1.1.0` | `legacy` for 1.0.0 |
 | `client` | `app` or `legacy` | |
@@ -25,17 +31,29 @@ One row per install per day, with these columns and nothing else:
 
 - The client address is used for the hash and then dropped. It is never
   written anywhere. The raw User-Agent is not stored either.
+- Only values the app can really send are accepted: three systems, two
+  processors, a version number of the usual form. Anything else is not
+  counted, so nobody can put text of their own into the table.
 - The hash includes the day, so the same install gets a different value
-  every day. Rows from different days cannot be linked.
-- Without the salt nobody can recompute a hash. If the salt is not set
-  the Worker serves the file and records nothing.
-- Worker request logs are switched off in `wrangler.toml`.
+  every day, and rows of different days are not linked to each other.
+  One limit: a combination that only one install has (say, the only
+  Linux arm64 user) is recognisable as the same line each day.
+- Without the salt a hash cannot be turned back into an address. With
+  the salt and the table it can, by trying every address. So the salt is
+  created straight into Cloudflare's secret store and no copy is kept
+  (step 9). If the salt is not set the Worker serves the file and
+  records nothing.
+- Worker request logs are switched off in `wrangler.toml`, and the
+  Worker writes nothing to the log.
 - If anything in the Worker fails, the file is still served. The count
   is best effort; update checks never depend on it.
+- The rows are kept. Nothing deletes old days.
 
 Cloudflare and GitHub Pages, as the networks that carry the request, see
-the client address in passing, as any web host does. This project keeps
-no copy of it.
+the client address in passing, as any web host does. Cloudflare's
+dashboard shows the account owner a sample of security events, with
+addresses, for a limited time. This project does not store or export
+them.
 
 ## Setting it up, start to finish
 
@@ -45,7 +63,7 @@ nothing is counted until step 9. Commands are for macOS.
 ### The DNS records the domain has today
 
 Read from public DNS on 2026-11-29. Cloudflare has to end up with the
-first two rows; everything else is optional.
+first five rows.
 
 | Type | Name | Value | Needed |
 |---|---|---|---|
@@ -59,7 +77,7 @@ first two rows; everything else is optional.
 | MX | `@` | `eforward3.registrar-servers.com` (10) | no |
 | MX | `@` | `eforward4.registrar-servers.com` (15) | no |
 | MX | `@` | `eforward5.registrar-servers.com` (20) | no |
-| TXT | `@` | `v=spf1 include:spf.efwd.registrar-servers.com ~all` | no |
+| TXT | `@` | `v=spf1 include:spf.efwd.registrar-servers.com ~all` | no, replaced below |
 
 There is no AAAA, CAA, DMARC or DKIM record and no GitHub Pages
 verification record. Public DNS cannot list every subdomain, so before
@@ -67,10 +85,19 @@ step 5 open Namecheap, Domain List, Manage, Advanced DNS and compare the
 host records there with this table. Anything extra there has to be
 recreated at Cloudflare too.
 
-The MX and TXT rows are the defaults of Namecheap's email forwarding. No
-forwarding address is defined on the domain, so no mail passes through
-them, and they can be left out. Keeping them does no harm either: set
-them to "DNS only".
+The MX and TXT rows are the defaults of Namecheap's email forwarding.
+Before dropping them, open Namecheap, Domain List, Manage, and look at
+the email forwarding section (Redirect Email): confirm that no
+forwarding address is defined. If one is, mail to it stops when the
+nameservers move, and it needs a new home first (Cloudflare Email
+Routing can do that). If none is defined, leave the MX and the old TXT
+row out and add two records that tell other mail servers the domain
+sends no mail, so nobody can send mail in its name:
+
+| Type | Name | Value |
+|---|---|---|
+| TXT | `@` | `v=spf1 -all` |
+| TXT | `_dmarc` | `v=DMARC1; p=reject` |
 
 ### 1. Cloudflare account and zone
 
@@ -78,9 +105,10 @@ them to "DNS only".
    in to an existing one. Switch on two-factor authentication.
 2. Add a domain: enter `notesankify.com`, choose the Free plan.
 3. Cloudflare scans the existing records and shows "Review your DNS
-   records". Make the list match the table above: the four A records and
-   the `www` CNAME must be there. Delete the MX and TXT rows, or keep
-   them as "DNS only".
+   records". Make the list match the tables above: the four A records
+   and the `www` CNAME must be there. After the forwarding check above,
+   delete the five MX rows and the old TXT row and add the two new TXT
+   rows.
 4. Set the four A records and the `www` CNAME to **DNS only** (grey
    cloud) for now. They are switched to Proxied in step 6.
 5. Continue. Cloudflare shows two nameservers ending in
@@ -98,30 +126,73 @@ nameservers change while that record exists, resolvers that validate
 DNSSEC reject every answer for the domain: the website and the app's
 update check fail for the people behind them.
 
+Do this at a quiet hour. It is not known whether Namecheap keeps signing
+the zone for a while after the switch. If it stops signing at once,
+resolvers that still hold the old DS record (for up to 24 hours) refuse
+the domain: the website would be unreachable for part of its visitors
+for up to a day. The app would keep working through GitHub.
+
 1. Namecheap, Domain List, Manage, Advanced DNS: switch DNSSEC off.
-2. Confirm the registry has dropped the record. This prints nothing when
-   it is gone:
+2. Straight after, check both of these:
 
-       dig +short DS notesankify.com @a.gtld-servers.net
+       dig +dnssec A notesankify.com @dns1.registrar-servers.com
+       dig notesankify.com @8.8.8.8
 
-3. Wait at least 48 hours from the moment that command first prints
-   nothing. The record is cached for up to a day; the rest is margin.
+   Good: the first still shows `RRSIG` lines (Namecheap is still
+   signing), and the second says `status: NOERROR` with the four
+   addresses. If the second says `SERVFAIL`, switch DNSSEC back on at
+   Namecheap at once and stop here.
+3. Confirm the registry has dropped the DS record:
+
+       dig DS notesankify.com @a.gtld-servers.net +noall +comments | grep -E 'status|ANSWER'
+
+   Expected: `status: NOERROR` and `ANSWER: 0`. An empty answer with any
+   other status means the question failed, not that the record is gone.
+4. Wait at least 48 hours from the moment that check first passes. The
+   record is cached for up to a day; the rest is margin.
 
 During the wait, and until step 11, the domain's DNS answers are
-unsigned, as they are for most domains. The site and the app keep
-working.
+unsigned, as they are for most domains.
 
 ### 3. SSL/TLS and security settings (during the wait)
 
-In the Cloudflare dashboard, inside the `notesankify.com` zone:
+In the Cloudflare dashboard, inside the `notesankify.com` zone. A wrong
+setting here can stop the file and the whole site.
 
-- SSL/TLS, Overview: encryption mode **Full**. Not Flexible, which
-  sends traffic to GitHub unencrypted. Not Full (strict): behind the
-  proxy GitHub Pages may fail to renew its own certificate, and strict
-  mode would then take the site down.
+- SSL/TLS, Overview, Configure: choose **Custom SSL/TLS**, then
+  **Full**. Not "Automatic SSL/TLS", which is the default: it picks the
+  strictest mode the origin supports today and never steps back, so it
+  would choose Full (strict). GitHub's certificate for the domain is
+  valid until 21 February 2027, and behind the proxy GitHub is reported
+  not to be able to renew it. On that day a strict zone would answer
+  every request with error 526: website, downloads and `version.json`
+  together. Not Flexible either, which sends traffic to GitHub
+  unencrypted.
+- Never accept a suggestion to upgrade to Full (strict) while the site
+  is on GitHub Pages. Look at this setting again a week after step 6.
 - SSL/TLS, Edge Certificates: **Always Use HTTPS** on.
 - Security: **Bot Fight Mode** off. It can challenge programs that are
-  not browsers, and the app is one.
+  not browsers, the app is one, and no rule can exempt a path from it.
+- Security, Security rules, Create rule, Custom rule:
+  - name `version.json for the app`;
+  - when: URI Path equals `/version.json`;
+  - action **Skip**: all remaining custom rules, and under the further
+    components, Browser Integrity Check. Do not tick rate limiting
+    rules.
+
+  Browser Integrity Check is on by default and challenges requests with
+  an unusual User-Agent. Version 1.0.0 sends Go's default one.
+- Security, Security rules, Create rule, Rate limiting rule (the Free
+  plan has one):
+  - when: URI Path equals `/version.json`;
+  - more than 20 requests in 10 seconds from the same IP address;
+  - action Block, for 10 seconds.
+
+  This keeps one machine in a loop from using up the day's allowance
+  (step 9). Rate limiting runs before the Worker.
+
+The names of these screens were read from Cloudflare's documentation on
+2026-11-29, not from the live dashboard, and may differ slightly.
 
 ### 4. Check the renewal date
 
@@ -131,8 +202,8 @@ Do not move nameservers on a domain that is about to expire.
 
 ### 5. Change the nameservers at Namecheap
 
-Not before the 48 hours of step 2 are over. Run the `dig` command of
-step 2 once more; it must print nothing.
+Not before the 48 hours of step 2 are over. Run the DS check of step 2
+once more; it must say `NOERROR` and `ANSWER: 0`.
 
 1. Namecheap, Domain List, Manage, Domain tab, Nameservers: choose
    **Custom DNS**, enter the two Cloudflare nameservers exactly as
@@ -143,7 +214,8 @@ step 2 once more; it must print nothing.
        dig +short NS notesankify.com @a.gtld-servers.net
        dig +short NS notesankify.com
 
-Both sides hold the same records, so the site stays up throughout.
+Both sides hold the same A and CNAME records, so the site stays up
+throughout.
 
 ### 6. Wait for the certificate, then switch the proxy on
 
@@ -155,17 +227,23 @@ Both sides hold the same records, so the site stays up throughout.
 3. Check:
 
        curl -sI https://notesankify.com/version.json | grep -i '^server'
-       curl -s -A 'Go-http-client/2.0' -o /dev/null -w '%{http_code}\n' https://notesankify.com/version.json
        curl -sI http://notesankify.com/ | head -n 1
 
-   Expected: `server: cloudflare`; `200` (this is what every 1.0.0
-   install sends, and it must get the file, not a challenge page); and a
-   `301` to HTTPS. Then open the website, the docs and the download
-   links in a browser, and start the installed app once.
+   Expected: `server: cloudflare`, and a `301` to HTTPS.
+4. Check that version 1.0.0 gets the file. curl with a Go User-Agent is
+   not the same as Go, and starting the app proves nothing, because a
+   blocked check falls back to GitHub without a word. Use Go itself:
 
-   If the second command does not answer 200, look under Security,
-   Events for the rule or feature that blocked it and switch that off
-   before going on. Do not deploy the Worker while 1.0.0 is blocked.
+       printf 'package main\nimport ("fmt";"net/http")\nfunc main(){r,e:=http.Get("https://notesankify.com/version.json");if e!=nil{panic(e)};fmt.Println(r.StatusCode,r.Header.Get("server"))}\n' > /tmp/vc.go && go run /tmp/vc.go
+
+   Expected: `200 cloudflare`. If it prints 403 or 503, look under
+   Security, Events for the rule or feature that blocked it and switch
+   that off before going on. Do not deploy the Worker while 1.0.0 is
+   blocked.
+5. Open the website, the docs and the download buttons in a browser.
+6. A day later, look at Security, Events for anything on
+   `/version.json`. There should be nothing, apart from the rate
+   limiting rule if someone tripped it.
 
 GitHub's Pages settings may now warn that the domain's DNS does not
 point at GitHub. That is expected with the proxy on; the site is still
@@ -178,7 +256,8 @@ served.
     cd notesankify && git checkout feat/usage-metrics && cd cloudflare
     node --test
 
-Expected: 31 tests pass, none fail. Then sign in:
+Expected: every test passes, none fail (49 at the time of writing). Then
+sign in:
 
     npx wrangler login
 
@@ -196,42 +275,64 @@ the quotes of the last line. The id is not a secret; commit it.
 
     npx wrangler d1 execute notesankify-pings --remote --file schema.sql
 
-### 9. Deploy the Worker and set the salt
+### 9. Deploy the Worker, set the salt, check the route
 
     npx wrangler deploy
 
-Then create the salt and give it to Cloudflare. The salt is a secret:
-keep it in the password manager, and never put it in a file in this
-repository, a chat or an email.
+Then create the salt straight into Cloudflare's secret store:
 
-    openssl rand -hex 32
-    npx wrangler secret put SALT
+    openssl rand -hex 32 | npx wrangler secret put SALT
 
-The second command asks for the value; paste the line printed by the
-first. Until the salt is set the Worker serves the file and counts
-nothing.
+Nothing is shown and nothing is saved, and that is the point: whoever
+held the salt and the table could work out the addresses behind a day's
+rows. Do not keep a copy anywhere. If the salt is ever lost or replaced,
+run the same line again; the only cost is one day in which installs
+seen before and after the change are counted twice. Until the salt is
+set the Worker serves the file and counts nothing.
 
-On the Free plan all Workers of an account share 100,000 requests a day.
-Above that, a route either lets requests through without the Worker
-("fail open") or answers with an error page ("fail closed").
-Cloudflare's documentation says the mode is set on the route. Open the
-Worker in the dashboard, Settings, Domains & Routes, edit the route and
-make sure it is set to **fail open**. The exact place of that switch
-was not checked against the live dashboard.
+**Required: make sure the route fails open.** On the Free plan all
+Workers of an account share 100,000 requests a day, with any other
+site's Workers in the same account, in both directions. Above that, a
+route either lets requests through without the Worker ("fail open") or
+answers with error 1027 ("fail closed"), and then the website's
+download buttons stop working. Cloudflare's documentation says the mode
+is set on the route and does not say which is the default.
+
+1. In the zone, open Workers Routes, edit the route
+   `notesankify.com/version.json`, and set "Request limit failure mode"
+   to **Fail open (proceed)**.
+2. Do this check again after every `npx wrangler deploy`. It is not
+   known whether a deploy resets it.
+
+The place and the wording of that switch come from Cloudflare's
+documentation and other people's descriptions, not from the live
+dashboard. If it is not there, look in the Worker's own Settings,
+Domains & Routes. Do not leave this step undone.
 
 ### 10. Check that it works
 
     curl -s -A 'NotesAnkify/1.1.0 (darwin; arm64)' https://notesankify.com/version.json
     curl -s -A 'Mozilla/5.0 (Macintosh) Safari/605' https://notesankify.com/version.json > /dev/null
+    go run /tmp/vc.go
     npx wrangler d1 execute notesankify-pings --remote --command "SELECT * FROM pings ORDER BY day DESC LIMIT 5"
 
-Expected: the first command prints the JSON; the query shows a row with
-`client = app` and none for the browser request. Within a few minutes to
-hours, rows with `client = legacy` appear by themselves: those are real
-1.0.0 installs.
+Expected: the first command prints the JSON; the Go program prints
+`200 cloudflare`; the query shows one row with `client = app`, one with
+`client = legacy` (from the Go program) and none for the browser
+request. Within a few minutes to hours more `legacy` rows appear by
+themselves: those are real 1.0.0 installs.
+
+The `app` row is a test, written before version 1.1.0 exists. Remove
+it, so the version figures start clean. Only do this before 1.1.0 is
+released:
+
+    npx wrangler d1 execute notesankify-pings --remote --command "DELETE FROM pings WHERE client = 'app'"
+
+Then confirm the route is fail open (step 9).
 
 The website's privacy page has to describe this counting from the day it
-starts. Publish the updated page on the same day as this step.
+starts. Publish the updated page on the same day as this step, and not
+before the proxy is on, because it names Cloudflare.
 
 ### 11. Switch DNSSEC back on (some days later)
 
@@ -268,15 +369,22 @@ How to read them:
 - `daily` and `daily-by-client`: installs that checked for an update on
   each day. This is the daily-user figure. The first full day is the day
   after the deploy; today's row is still filling. Days are UTC.
-- `legacy` is 1.0.0. Any other Go program that fetches the file is
-  counted with it, so treat it as an upper bound.
-- Two installs of the same version behind one public address on one day
-  count as one.
+- `legacy` is 1.0.0. Every 1.0.0 install sends the same User-Agent, so
+  this figure is in effect "distinct addresses per day", and it errs in
+  both directions. Too high: one laptop on two networks in a day is two,
+  and any other Go program that fetches the file is counted. Too low:
+  three installs behind one shared address (a campus, an office) are
+  one. Addresses over IPv6 add to the first kind.
+- For 1.1.0 and later, two installs with the same system and processor
+  behind one address on one day count as one.
+- A check is counted even when GitHub answered with an error: the app
+  was opened either way.
 - `weekly-users` and `monthly-users` are real counts of installs, but
   only for 1.1.0 and later, which send the first-check flags. They are
   zero until that version is out.
 - `weekly-daily-average` covers every client. Its `busiest_day` is a
-  floor for the week's users; `install_days` is a ceiling.
+  floor for the week's users; `install_days` is a ceiling. Both weekly
+  queries start at a Monday, so the oldest week shown is a whole week.
 
 ## A read-only token, to read the numbers from another machine
 
@@ -333,24 +441,32 @@ already stored.
   Settings, Domains & Routes, delete the route. Or remove the Worker
   altogether with `npx wrangler delete`; the database stays. Requests
   then go through the proxy straight to GitHub Pages.
-- Undo a bad deploy of the Worker: `npx wrangler rollback`.
+- Undo a bad deploy of the Worker: `npx wrangler rollback`. Then check
+  the route's fail-open setting again (step 9).
 - Trouble with the proxy (challenge pages, certificate errors): DNS,
   Records, set the five records to **DNS only**. DNS stays at
-  Cloudflare, traffic goes straight to GitHub Pages, within minutes.
-  The Worker does not run while the records are DNS only.
+  Cloudflare and traffic goes straight to GitHub Pages; the Worker does
+  not run while the records are DNS only. Until 21 February 2027 this
+  takes effect within minutes, because GitHub still holds a valid
+  certificate for the domain. After that date, if GitHub could not
+  renew it behind the proxy, visitors get a certificate warning until
+  GitHub has issued a new one: GitHub says up to an hour, and removing
+  and re-adding the custom domain in the Pages settings may be needed.
 - Undo the whole move: Namecheap, Nameservers, back to **Namecheap
   BasicDNS**. Then check under Advanced DNS that the records of the
   table above are still there and add any that are missing. If step 11
   has been done, first remove the DS record at Namecheap, confirm with
-  `dig` that it is gone and wait 48 hours, exactly as in step 2.
+  the check of step 2 that it is gone and wait 48 hours. The same
+  remark about GitHub's certificate applies.
 - Delete the collected data: `npx wrangler d1 delete notesankify-pings`.
 
 ## Changing the Worker
 
 Edit `worker.js`, run `node --test` in this folder, then
-`npx wrangler deploy`. Running `node --test cloudflare/` from the
-repository root does not work on current Node; use
-`node --test cloudflare/*.test.mjs` there.
+`npx wrangler deploy`, then check the route's fail-open setting
+(step 9). Running `node --test cloudflare/` from the repository root
+does not work on current Node; use `node --test cloudflare/*.test.mjs`
+there.
 
 The tests run the Worker against stand-ins for Cloudflare and run every
 SQL statement against SQLite. They do not replace step 10: only a
@@ -364,7 +480,15 @@ database exists, it needs an `ALTER TABLE` run by hand.
 
 ## Free-plan fit
 
-Read from Cloudflare's pricing pages on 2026-11-29: 100,000 Worker
-requests a day for the account, 100,000 D1 rows written a day, 5 GB of
-storage. Each install writes one row a day. Every request for
-`version.json` counts as a Worker request, browsers included.
+Read from Cloudflare's pricing and limits pages on 2026-11-29:
+
+- 100,000 Worker requests a day, for the whole account. Every request
+  for `version.json` counts, browsers included.
+- 100,000 D1 rows written a day. Each install writes one row a day; a
+  repeat on the same day writes nothing. Cloudflare counts a write to an
+  index as a further row, which is why the table has no index besides
+  its primary key and is declared `WITHOUT ROWID`. Whether Cloudflare
+  then bills one row or two for a new line has not been measured; plan
+  for 50,000 new lines a day at the least.
+- One database on the Free plan holds 500 MB; the account 5 GB in all.
+  At roughly a hundred bytes a line that is some millions of lines.
