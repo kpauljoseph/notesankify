@@ -6,7 +6,8 @@ Amends: `design/2026-09-13-seamless-updates-and-usage-metrics.md` and its plan
 
 The approved design stands as written until the maintainer answers each
 question below. Sections 1 to 4 change what v1.1.0 ships. Sections 5 to 7
-correct the plan. Section 8 proposes the order of work.
+correct the plan. Section 8 proposes the order of work. Sections 9 and 10,
+added on 2026-11-29, correct the nameserver steps.
 
 ## 1. Backup public key
 
@@ -139,11 +140,61 @@ Cost: none.
 
 ## 8. Order of work
 
-1. Part C first: nameserver move, Worker deploy, privacy text. It is independent of the app and gives a 1.0.0 baseline from the
-   next day, before anything else changes.
-2. Merge the two finished branches, `fix/macos-folder-dialog-prompts` and
-   `ci/publish-version-on-release`.
-3. Part A on `feat/seamless-updates`, which needs the public key or keys,
-   then Part B, the rehearsal and the release.
+Revised on 2026-11-29. The two finished branches,
+`fix/macos-folder-dialog-prompts` and `ci/publish-version-on-release`, were
+merged into `main` on 2026-11-28, so that step is gone.
+
+1. Part C first, in the order section 9 requires: DNSSEC off, the wait,
+   the nameserver move, DNSSEC on again, Worker deploy, privacy text. It
+   is independent of the app and gives a 1.0.0 baseline from the day
+   after the deploy, before anything else changes.
+2. Part A on `feat/seamless-updates`, which needs the public key or keys,
+   then Part B, the rehearsal and the release. Part A does not depend on
+   Part C and can run during the waits in step 1.
 
 **Question: work in this order? Recommended: yes.**
+
+## 9. DNSSEC and the nameserver switch
+
+The approved design and the plan say to change the nameservers and nothing
+more. They miss that the domain has DNSSEC switched on at the registrar,
+with a DS record at the registry (key tag 6883, algorithm 13, seen on
+2026-11-29). If the nameservers move while that record exists, validating
+resolvers reject every answer for the domain: the website, and the update
+check of every installed copy, fail for the people behind those resolvers
+until it is put right.
+
+The safe order:
+
+1. Switch DNSSEC off at the registrar.
+2. Confirm the DS record is gone from the registry:
+   `dig +short DS notesankify.com @a.gtld-servers.net` prints nothing.
+3. Wait at least 48 hours. The record is cached for up to 24.
+4. Change the nameservers.
+5. When the zone is active at Cloudflare, switch DNSSEC on there and add
+   the DS record it shows at the registrar.
+
+`cloudflare/README.md` on `feat/usage-metrics` carries these steps, so
+plan task 21's "steps 1 to 4" becomes "steps 1 to 6".
+
+Cost: the domain's DNS answers are unsigned from step 1 to step 5, two
+days at the least, which is how most domains run all the time; and the
+move takes two days longer.
+
+**Question: switch DNSSEC off before the move and on again after it?
+Recommended: yes. The alternative is not to move at all.**
+
+## 10. Proxy status during the switch
+
+Cloudflare issues its certificate for the domain between 15 minutes and 24
+hours after the zone becomes active. If the records are already proxied at
+that moment, visitors can get HTTPS errors until it arrives. The app falls
+back to the GitHub API when the version check fails, so updates are not at
+risk, but the website is. Cloudflare's own advice for a live site is to
+keep the records on "DNS only" through the switch and set them to Proxied
+once the certificate shows as Active.
+
+Cost: one more visit to the dashboard; counting starts a few hours later.
+
+**Question: keep the records on DNS only until the certificate is active?
+Recommended: yes.**
