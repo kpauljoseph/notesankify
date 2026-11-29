@@ -2,12 +2,21 @@ name = "notesankify-version-ping"
 main = "worker.js"
 compatibility_date = "2026-09-01"
 
+# Only the route below. No workers.dev address, no preview addresses.
+workers_dev = false
+preview_urls = false
+
 routes = [
   { pattern = "notesankify.com/version.json", zone_name = "notesankify.com" }
 ]
 
+# Workers Logs keep details of each request. The count must not depend on
+# them and nothing about a request is to be kept, so they stay off.
+[observability]
+enabled = false
+
 [[d1_databases]]
 binding = "DB"
 database_name = "notesankify-pings"
-# Paste the id printed by: wrangler d1 create notesankify-pings
+# Paste the id printed by: npx wrangler d1 create notesankify-pings
 database_id = ""
