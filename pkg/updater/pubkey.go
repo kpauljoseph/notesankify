@@ -10,7 +10,8 @@ package updater
 //
 // Each value is the second line of the key's .pub file, the one starting
 // with "RW". When both are empty the app never installs updates itself and
-// only offers the download link. RELEASING.md says how the keys are made.
+// only offers the download link. How the keys are made and kept:
+// design/2026-11-29-release-signing-keys.md.
 const (
 	PublicKey       = ""
 	BackupPublicKey = ""
