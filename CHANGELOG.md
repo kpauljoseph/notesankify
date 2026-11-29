@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- One-click updates on macOS and Windows. The app downloads the next
+  release in the background, verifies its signature, and offers
+  "Restart now". Linux keeps the download link. Turn background downloads
+  off with the "Download updates automatically" checkbox.
+- The app now identifies itself with its version and platform when it
+  checks notesankify.com for updates, and says whether this is its first
+  check of the week or of the month. Nothing else is sent and no
+  identifier is stored.
+
 ### Changed
 - Upgrade Fyne from 2.5.3 to 2.8.1.
+- Version comparison is now numeric, so 1.10 sorts after 1.9.
+- The app registers with the desktop under its bundle identifier, so
+  preferences persist and the folder dialog remembers the last folder.
 
 ### Fixed
 - macOS: clicking Browse no longer triggers a chain of privacy prompts for
