@@ -28,9 +28,50 @@ test("ignores browsers and crawlers", () => {
   assert.equal(parseAgent(null), null);
 });
 
-test("caps field lengths so a hostile agent cannot bloat the table", () => {
-  const parsed = parseAgent("NotesAnkify/" + "9".repeat(100) + " (darwin; arm64)");
-  assert.equal(parsed.version.length, 32);
+test("accepts every system the app is built for", () => {
+  for (const os of ["darwin", "windows", "linux"]) {
+    for (const arch of ["amd64", "arm64"]) {
+      assert.deepEqual(parseAgent(`NotesAnkify/1.1.0 (${os}; ${arch})`), {
+        client: "app", version: "1.1.0", os, arch,
+      });
+    }
+  }
+});
+
+test("accepts release and pre-release version numbers only", () => {
+  const version = (v) => parseAgent(`NotesAnkify/${v} (darwin; arm64)`)?.version;
+  assert.equal(version("1.1.0"), "1.1.0");
+  assert.equal(version("10.20.300"), "10.20.300");
+  assert.equal(version("1.2.0-rc.1"), "1.2.0-rc.1");
+  for (const bad of [
+    "9".repeat(100), "1.1", "1.1.0.0", "v1.1.0", "dev", "1.1.0-", "1.1.0-" + "a".repeat(13),
+    "1111.0.0", "<script>alert(1)</script>", "someone@example.com", "1.1.0;DROP",
+  ]) {
+    assert.equal(version(bad), undefined, bad);
+  }
+});
+
+test("does not count an unknown system or processor", () => {
+  assert.equal(parseAgent("NotesAnkify/1.1.0 (plan9; arm64)"), null);
+  assert.equal(parseAgent("NotesAnkify/1.1.0 (darwin; mips)"), null);
+  assert.equal(parseAgent("NotesAnkify/1.1.0 (Darwin; arm64)"), null);
+  assert.equal(parseAgent("NotesAnkify/1.1.0 (" + "d".repeat(100) + "; arm64)"), null);
+  assert.equal(parseAgent("NotesAnkify/1.1.0 (darwin; " + "a".repeat(100) + ")"), null);
+});
+
+test("matches the whole User-Agent, not a part of it", () => {
+  assert.equal(parseAgent("Mozilla/5.0 NotesAnkify/1.1.0 (darwin; arm64)"), null);
+  assert.equal(parseAgent("NotesAnkify/1.1.0 (darwin; arm64) extra"), null);
+  assert.equal(parseAgent("Mozilla/5.0 (X11) Go-http-client/1.1"), null);
+  assert.equal(parseAgent("Go-http-client/2.0 extra"), null);
+});
+
+test("counts only the two agents Go really sends as 1.0.0", () => {
+  assert.equal(parseAgent("Go-http-client/1.1").client, "legacy");
+  assert.equal(parseAgent("Go-http-client/2.0").client, "legacy");
+  assert.equal(parseAgent("Go-http-client/3.0"), null);
+  assert.equal(parseAgent("Go-http-client/anything-" + "x".repeat(50)), null);
+  assert.equal(parseAgent("Go-http-client/"), null);
 });
 
 test("reads the first-check header", () => {
@@ -73,7 +114,13 @@ function fakeDB() {
 
 function fakeCtx() {
   const pending = [];
-  return { pending, waitUntil: (promise) => pending.push(promise) };
+  const ctx = {
+    pending,
+    passThrough: 0,
+    waitUntil: (promise) => pending.push(promise),
+    passThroughOnException: () => { ctx.passThrough += 1; },
+  };
+  return ctx;
 }
 
 function request(agent, extra = {}, method = "GET") {
@@ -177,6 +224,40 @@ test("gives one install the same hash within a day and another the next day", as
   assert.notEqual(first[1], nextDay[1]);
 });
 
+test("one address cannot add rows by changing its User-Agent", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T10:00:00Z") });
+  const DB = fakeDB();
+  const env = { DB, SALT: "salt" };
+  for (let i = 0; i < 50; i += 1) {
+    await call(request(`NotesAnkify/1.${i}.0 (darwin; arm64)`), env);
+    await call(request(`NotesAnkify/1.1.0-forged${i} (darwin; arm64)`), env);
+    await call(request(`Go-http-client/${i}.${i}`), env);
+    await call(request(`Go-http-client/2.0 forged-${i}`), env);
+    await call(request(`NotesAnkify/1.1.0 (system${i}; arm64)`), env);
+  }
+  await call(request("Go-http-client/1.1"), env);
+  await call(request("Go-http-client/2.0"), env);
+  for (const os of ["darwin", "windows", "linux"]) {
+    for (const arch of ["amd64", "arm64"]) await call(request(`NotesAnkify/1.1.0 (${os}; ${arch})`), env);
+  }
+  const visitors = new Set(DB.calls.map((c) => c.values[1]));
+  assert.equal(visitors.size, 7, "one legacy row and one per system and processor");
+});
+
+test("the version is not part of the hash, the system is", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T10:00:00Z") });
+  const DB = fakeDB();
+  const env = { DB, SALT: "salt" };
+  await call(request("NotesAnkify/1.1.0 (darwin; arm64)"), env);
+  await call(request("NotesAnkify/1.2.0 (darwin; arm64)"), env);
+  await call(request("NotesAnkify/1.1.0 (windows; arm64)"), env);
+  await call(request("NotesAnkify/1.1.0 (darwin; arm64)", { "CF-Connecting-IP": "another-address" }), env);
+  const [a, b, otherSystem, otherAddress] = DB.calls.map((c) => c.values[1]);
+  assert.equal(a, b);
+  assert.notEqual(a, otherSystem);
+  assert.notEqual(a, otherAddress);
+});
+
 test("the salt changes the hash", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T10:00:00Z") });
   const a = fakeDB();
@@ -191,6 +272,69 @@ test("records nothing when the salt is not set", async () => {
   const response = await call(request(APP_AGENT), { DB });
   assert.equal(await response.text(), MANIFEST);
   assert.equal(DB.calls.length, 0);
+});
+
+test("records nothing when the salt is empty", async () => {
+  const DB = fakeDB();
+  const response = await call(request(APP_AGENT), { DB, SALT: "" });
+  assert.equal(await response.text(), MANIFEST);
+  assert.equal(DB.calls.length, 0);
+});
+
+test("asks Cloudflare to pass the request to the origin if the Worker throws", async () => {
+  const ctx = fakeCtx();
+  await withOrigin(origin, () => worker.fetch(request(APP_AGENT), { DB: fakeDB(), SALT: "salt" }, ctx));
+  assert.equal(ctx.passThrough, 1);
+});
+
+test("has asked for the pass-through before anything can fail", async () => {
+  const ctx = fakeCtx();
+  const down = async () => { throw new Error("origin unreachable"); };
+  await assert.rejects(withOrigin(down, () => worker.fetch(request(APP_AGENT), { DB: fakeDB(), SALT: "salt" }, ctx)));
+  assert.equal(ctx.passThrough, 1);
+});
+
+test("does not wait for the database before answering", async () => {
+  let started = 0;
+  const hanging = {
+    prepare: () => ({ bind: () => ({ run: () => { started += 1; return new Promise(() => {}); } }) }),
+  };
+  const ctx = fakeCtx();
+  let timer;
+  const tooSlow = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the answer waited for the database")), 1000);
+  });
+  const response = await Promise.race([
+    withOrigin(origin, () => worker.fetch(request(APP_AGENT), { DB: hanging, SALT: "salt" }, ctx)),
+    tooSlow,
+  ]).finally(() => clearTimeout(timer));
+  assert.equal(await response.text(), MANIFEST);
+  assert.equal(ctx.pending.length, 1, "the write is handed to waitUntil");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(started, 1, "the write was started and is still pending");
+});
+
+test("writes nothing to the log, whatever happens", async (t) => {
+  const lines = [];
+  for (const method of ["log", "info", "warn", "error", "debug", "trace"]) {
+    t.mock.method(console, method, (...args) => lines.push([method, ...args]));
+  }
+  const broken = { prepare() { throw new Error("D1 is down"); } };
+  await call(request(APP_AGENT, { "X-NotesAnkify-First": "week" }), { DB: fakeDB(), SALT: "salt" });
+  await call(request(LEGACY_AGENT), { DB: broken, SALT: "salt" });
+  await call(request(BROWSER_AGENT), { DB: fakeDB(), SALT: "salt" });
+  await call(request(APP_AGENT), {});
+  assert.deepEqual(lines, []);
+});
+
+test("caches good answers briefly and errors not at all", async () => {
+  const seen = [];
+  const spy = async (req, init) => { seen.push(init); return new Response(MANIFEST, { status: 200 }); };
+  await withOrigin(spy, () => worker.fetch(request(APP_AGENT), { DB: fakeDB(), SALT: "salt" }, fakeCtx()));
+  assert.deepEqual(seen[0].cf, {
+    cacheEverything: true,
+    cacheTtlByStatus: { "200-299": 300, "404": 1, "500-599": 0 },
+  });
 });
 
 test("still serves the file when the database throws", async () => {
@@ -208,6 +352,11 @@ test("still serves the file when a write is rejected", async () => {
   assert.equal(await response.text(), MANIFEST);
 });
 
+test("still serves the file when there is no execution context", async () => {
+  const response = await withOrigin(origin, () => worker.fetch(request(APP_AGENT), { DB: fakeDB(), SALT: "salt" }, undefined));
+  assert.equal(await response.text(), MANIFEST);
+});
+
 test("still serves the file when there is no database binding", async () => {
   const response = await call(request(APP_AGENT), {});
   assert.equal(await response.text(), MANIFEST);
@@ -217,7 +366,10 @@ test("still serves the file when there is no database binding", async () => {
 
 test("still serves the file when the execution context is unusable", async () => {
   const DB = fakeDB();
-  const ctx = { waitUntil() { throw new Error("context closed"); } };
+  const ctx = {
+    waitUntil() { throw new Error("context closed"); },
+    passThroughOnException() { throw new Error("context closed"); },
+  };
   const response = await withOrigin(origin, () => worker.fetch(request(APP_AGENT), { DB, SALT: "salt" }, ctx));
   assert.equal(await response.text(), MANIFEST);
 });
