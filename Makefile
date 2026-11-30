@@ -1,4 +1,4 @@
-.PHONY: build test clean lint check test-int test-all run deps package-all darwin-app windows-app linux-app generate-version darwin-dmg
+.PHONY: build test clean lint check test-int test-all run deps package-all darwin-app windows-app linux-app check-linux-app generate-version darwin-dmg
 
 VERSION := $(shell git describe --tags --always --dirty)
 COMMIT  := $(shell git rev-parse --short HEAD)
@@ -36,6 +36,11 @@ DMG_DIR := $(DIST_DIR)/darwin-dmg
 
 GOBUILD=go build -v -ldflags="-s -w"
 
+# fyne-cross images before mid 2025 shipped a zig linker that puts every glibc
+# data object at one address; the Linux build then crashes on start (issue 28).
+FYNE_CROSS_VERSION ?= v1.6.3
+LINUX_TARBALL = $(DIST_DIR)/linux-amd64/$(APP_NAME)-linux-amd64-$(VERSION).tar.xz
+
 generate-version:
 	@echo "Generating version information..."
 	@echo "package version" > pkg/version/generated.go
@@ -49,12 +54,12 @@ generate-version:
 
 install-tools:
 	@echo "Installing fyne-cross..."
-	go install github.com/fyne-io/fyne-cross@latest
+	go install github.com/fyne-io/fyne-cross@$(FYNE_CROSS_VERSION)
 
-build: generate-version icons bundle-assets
+build: generate-version bundle-assets
 	mkdir -p $(BUILD_DIR)
 	$(GOBUILD) -o $(BUILD_DIR)/$(CLI_BINARY_NAME) cmd/notesankify/main.go
-	$(GOBUILD) -o $(BUILD_DIR)/$(GUI_BINARY_NAME) cmd/gui/main.go
+	$(GOBUILD) -o $(BUILD_DIR)/$(GUI_BINARY_NAME) ./$(GUI_SRC_DIR)
 
 
 darwin-app: generate-version
@@ -99,13 +104,23 @@ windows-app: generate-version
 linux-app: generate-version
 	@echo "Building Linux app..."
 	fyne-cross linux \
+		-pull \
 		-arch=amd64 \
 		-icon ./$(ASSETS_ICONS)/png/icon-512.png \
 		-name "$(APP_NAME)" \
 		--app-id "$(BUNDLE_ID)" \
 		-output "$(APP_NAME)" \
 		$(GUI_SRC_DIR)
-	mv $(DIST_DIR)/linux-amd64/$(APP_NAME).tar.xz $(DIST_DIR)/linux-amd64/$(APP_NAME)-linux-amd64-$(VERSION).tar.xz
+	mv $(DIST_DIR)/linux-amd64/$(APP_NAME).tar.xz $(LINUX_TARBALL)
+	$(MAKE) check-linux-app
+
+# Refuse a Linux package whose GUI binary would crash on start. Runs on macOS too.
+check-linux-app:
+	rm -rf $(DIST_DIR)/linux-amd64/check
+	mkdir -p $(DIST_DIR)/linux-amd64/check
+	tar -xJf $(LINUX_TARBALL) -C $(DIST_DIR)/linux-amd64/check usr/local/bin/$(GUI_BINARY_NAME)
+	go run ./cmd/check_linux_binary $(DIST_DIR)/linux-amd64/check/usr/local/bin/$(GUI_BINARY_NAME)
+	rm -rf $(DIST_DIR)/linux-amd64/check
 
 package-all: clean bundle-assets generate-version darwin-dmg windows-app linux-app
 
@@ -137,7 +152,7 @@ run:
 	go run cmd/notesankify/main.go
 
 run-gui:
-	go run cmd/gui/main.go
+	go run ./$(GUI_SRC_DIR)
 
 deps:
 	go mod download

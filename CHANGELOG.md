@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picker now checks folders with a stat call instead of reading them, and opens
   in the last chosen folder, or in `~/NotesAnkify`, instead of the home
   directory. macOS asks only when a protected folder is actually opened. (#29)
+- Linux: the app no longer crashes with a segmentation fault on start. The
+  Linux package was linked by an old toolchain in the fyne-cross build image
+  that placed glibc's `stderr` and `environ` at the same address, so the first
+  environment lookup crashed before the window opened. The build now pulls a
+  current image, and `make linux-app` refuses a package with this fault.
+  (#28, #25)
+- `make build` and `make run-gui` point at `cmd/notesankify-gui`, and
+  `make build` no longer needs the macOS-only icon tools.
 
 ## [1.0.0] - 2025-02-07
 
