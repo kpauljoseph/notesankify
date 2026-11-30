@@ -36,6 +36,7 @@ Turn your PDF notes into Anki flashcards automatically. Study smarter with space
     - [Finding Log Files](#finding-log-files)
 - [FAQ](#faq)
 - [Need Help?](#need-help)
+- [License](#license)
 
 ## Why NotesAnkify?
 
@@ -312,3 +313,7 @@ A: Any app that can export to PDF works, including:
 - [Report an Issue](https://github.com/kpauljoseph/notesankify/issues)
 - [Join Discussions](https://github.com/kpauljoseph/notesankify/discussions)
 - [Check the Wiki](https://github.com/kpauljoseph/notesankify/wiki)
+
+## License
+
+NotesAnkify is free software under the [GNU Affero General Public License, version 3 or later](https://github.com/kpauljoseph/notesankify/blob/main/LICENSE). The license covers every released version, including v0.1.0, v0.1.1 and v1.0.0. NotesAnkify renders PDFs with [MuPDF](https://mupdf.com), which uses the same license. Other components and their licenses are listed in [THIRD_PARTY_NOTICES.md](https://github.com/kpauljoseph/notesankify/blob/main/THIRD_PARTY_NOTICES.md).
