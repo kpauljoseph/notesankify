@@ -181,8 +181,41 @@ Cost: the domain's DNS answers are unsigned from step 1 to step 5, two
 days at the least, which is how most domains run all the time; and the
 move takes two days longer.
 
+What step 1 did in practice (5 December 2026). Namecheap's single
+DNSSEC switch removed the DS record from the registry and stopped
+signing the zone together, within about five minutes; it offers no way
+to do the two a day apart. Validating resolvers that still held the old
+DS record refused names under the domain with `SERVFAIL` until their
+copy expired, at most 24 hours: some nodes of Google, Cloudflare and
+Quad9 failed within minutes, and Quad9 still held the record with about
+twelve hours left. The app was not affected (it falls back to GitHub);
+part of the website's visitors were. Corrections that follow:
+
+- The check after the switch has to ask several resolvers about names
+  they have not cached (the apex, `www` and a random label) and compare
+  with `+cd`. Asking one resolver about the apex says nothing for an
+  hour, because the apex is answered from cache.
+- "If it fails, switch DNSSEC back on at once" does not hold. It helps
+  only if the registrar signs again with the old key, which is unknown;
+  with a new key the same resolvers keep failing and the outage comes
+  back at the next attempt. Waiting out the cached record is the
+  reliable way through.
+- Google and Cloudflare let anyone flush their cached copy:
+  https://developers.google.com/speed/public-dns/cache and
+  https://one.one.one.one/purge-cache/ .
+- In step 2 of the safe order, also check that the registrar stopped
+  signing, and before step 4 that no public resolver still holds the
+  DS record.
+- When DNSSEC is later removed from Cloudflare (a rollback), remove the
+  DS record at the registrar first and keep signing on until resolvers
+  have forgotten it. That order avoids the outage.
+
+`cloudflare/README.md` carries these corrections on branch
+`fix/cloudflare-guide-dnssec-findings`.
+
 **Question: switch DNSSEC off before the move and on again after it?
-Recommended: yes. The alternative is not to move at all.**
+Recommended: yes. The alternative is not to move at all.** Answered yes
+on 5 December 2026; DNSSEC was switched off the same day.
 
 ## 10. Proxy status during the switch
 
