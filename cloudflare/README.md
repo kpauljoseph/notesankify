@@ -126,30 +126,62 @@ nameservers change while that record exists, resolvers that validate
 DNSSEC reject every answer for the domain: the website and the app's
 update check fail for the people behind them.
 
-Do this at a quiet hour. It is not known whether Namecheap keeps signing
-the zone for a while after the switch. If it stops signing at once,
-resolvers that still hold the old DS record (for up to 24 hours) refuse
-the domain: the website would be unreachable for part of its visitors
-for up to a day. The app would keep working through GitHub.
+Expect a partial outage of up to a day. When this was done on
+5 December 2026, Namecheap's single DNSSEC switch removed the DS record
+from the registry and stopped signing the zone together, within about
+five minutes. Namecheap gives no way to remove the DS record first and
+stop signing a day later, which is the order that avoids an outage.
+Resolvers that validate DNSSEC and still hold the old DS record in
+their cache (up to 24 hours, the record's TTL) then refuse the unsigned
+answers with `SERVFAIL`. That day, within minutes of the switch, some
+nodes of Google, Cloudflare and Quad9 refused names under the domain,
+and Quad9 still held the old record with about twelve hours left.
+Visitors behind those resolvers could not reach the website. The app
+kept working: a failed check falls back to GitHub.
 
-1. Namecheap, Domain List, Manage, Advanced DNS: switch DNSSEC off.
-2. Straight after, check both of these:
+So do this at a quiet hour, and read the checks below before starting.
 
-       dig +dnssec A notesankify.com @dns1.registrar-servers.com
-       dig notesankify.com @8.8.8.8
-
-   Good: the first still shows `RRSIG` lines (Namecheap is still
-   signing), and the second says `status: NOERROR` with the four
-   addresses. If the second says `SERVFAIL`, switch DNSSEC back on at
-   Namecheap at once and stop here.
-3. Confirm the registry has dropped the DS record:
+1. Namecheap, Domain List, Manage, Advanced DNS: switch DNSSEC off. Note
+   the time.
+2. Confirm the registry has dropped the DS record and Namecheap has
+   stopped signing:
 
        dig DS notesankify.com @a.gtld-servers.net +noall +comments | grep -E 'status|ANSWER'
+       dig +dnssec A notesankify.com @dns1.registrar-servers.com | grep -c RRSIG
 
-   Expected: `status: NOERROR` and `ANSWER: 0`. An empty answer with any
-   other status means the question failed, not that the record is gone.
-4. Wait at least 48 hours from the moment that check first passes. The
-   record is cached for up to a day; the rest is margin.
+   Expected, within minutes: `status: NOERROR` and `ANSWER: 0`, then
+   `0`. An empty answer with any other status means the question
+   failed, not that the record is gone. Note the time the DS check
+   first passes; the wait in point 5 counts from it.
+3. Check resolution on several public resolvers, with names they have
+   not cached. A check of the apex alone says nothing for up to an hour,
+   because the apex is answered from cache (its TTL is 3600 seconds).
+   For each of 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1, 9.9.9.9 and
+   149.112.112.112:
+
+       dig A notesankify.com @8.8.8.8 | grep status
+       dig A www.notesankify.com @8.8.8.8 | grep status
+       dig A x$RANDOM.notesankify.com @8.8.8.8 | grep status
+       dig DS notesankify.com @8.8.8.8 +noall +answer
+
+   Good: `NOERROR` for the first two and `NXDOMAIN` for the random
+   name, and no DS line. A `SERVFAIL` on any of them is DNSSEC
+   validation if the same question with `+cd` added (checking
+   disabled) succeeds. A DS line shows the resolver still holds the old
+   record; its second column is the seconds left.
+4. If `SERVFAIL` shows up: switching DNSSEC back on does not reliably
+   restore service. It only helps if Namecheap signs again with the
+   same key as before (the old key tag, 6883 here), which is not known;
+   with a new key the same resolvers keep failing and the outage has to
+   be gone through a second time later. Leave it off and wait the
+   cached record out. Anyone can ask Google and Cloudflare to drop
+   their cached copy for the domain (record types DS and A):
+   https://developers.google.com/speed/public-dns/cache and
+   https://one.one.one.one/purge-cache/ . Both pages have a CAPTCHA.
+   Repeat point 3 every hour or so until it is clean everywhere.
+5. Wait at least 48 hours from the moment the DS check first passed.
+   The record is cached for up to a day; the rest is margin. Before
+   step 5, point 3 must be clean on every resolver.
 
 During the wait, and until step 11, the domain's DNS answers are
 unsigned, as they are for most domains.
@@ -159,9 +191,14 @@ unsigned, as they are for most domains.
 In the Cloudflare dashboard, inside the `notesankify.com` zone. A wrong
 setting here can stop the file and the whole site.
 
-- SSL/TLS, Overview, Configure: choose **Custom SSL/TLS**, then
-  **Full**. Not "Automatic SSL/TLS", which is the default: it picks the
-  strictest mode the origin supports today and never steps back, so it
+- SSL/TLS, Overview, Configure: choose **Full** and press Save; the
+  page confirms "Encryption mode updated successfully". On the live
+  dashboard (5 December 2026) the Configure page is one list of
+  choices: Automatic, Full (strict), Full, Flexible, Off. While
+  Automatic is in force it says "Currently running: Full" and Full can
+  already look selected; save Full explicitly anyway, so that the zone
+  is on a fixed mode. Not "Automatic SSL/TLS", which is the default: it
+  picks the strictest mode the origin supports today and never steps back, so it
   would choose Full (strict). GitHub's certificate for the domain is
   valid until 21 February 2027, and behind the proxy GitHub is reported
   not to be able to renew it. On that day a strict zone would answer
@@ -171,14 +208,19 @@ setting here can stop the file and the whole site.
 - Never accept a suggestion to upgrade to Full (strict) while the site
   is on GitHub Pages. Look at this setting again a week after step 6.
 - SSL/TLS, Edge Certificates: **Always Use HTTPS** on.
-- Security: **Bot Fight Mode** off. It can challenge programs that are
-  not browsers, the app is one, and no rule can exempt a path from it.
+- Security, Settings, group "Bot traffic": **Bot Fight Mode** off. It
+  can challenge programs that are not browsers, the app is one, and no
+  rule can exempt a path from it. AI Labyrinth in the same group stays
+  off.
 - Security, Security rules, Create rule, Custom rule:
   - name `version.json for the app`;
-  - when: URI Path equals `/version.json`;
-  - action **Skip**: all remaining custom rules, and under the further
-    components, Browser Integrity Check. Do not tick rate limiting
-    rules.
+  - when: URI Path equals `/version.json` (the expression reads
+    `(http.request.uri.path eq "/version.json")`);
+  - action **Skip**: "All remaining custom rules", and under "More
+    components to skip", Browser Integrity Check. Do not tick rate
+    limiting rules.
+  - Deploy. The dashboard asks for a second confirmation. The rule then
+    shows as active, first in order.
 
   Browser Integrity Check is on by default and challenges requests with
   an unusual User-Agent. Version 1.0.0 sends Go's default one.
@@ -191,8 +233,14 @@ setting here can stop the file and the whole site.
   This keeps one machine in a loop from using up the day's allowance
   (step 9). Rate limiting runs before the Worker.
 
-The names of these screens were read from Cloudflare's documentation on
-2026-11-29, not from the live dashboard, and may differ slightly.
+The SSL/TLS, Always Use HTTPS, Bot Fight Mode and custom rule screens
+above were seen on the live dashboard on 2026-12-05. The rate limiting
+rule screen was not opened (the Free plan shows "0 of 1" rules used);
+its wording comes from Cloudflare's documentation and may differ.
+
+The step 1 records can be finished on the zone's DNS, Records page
+after the zone was added: delete the MX rows, and edit the old SPF row
+into `v=spf1 -all` rather than deleting it and adding a new one.
 
 ### 4. Check the renewal date
 
@@ -203,7 +251,9 @@ Do not move nameservers on a domain that is about to expire.
 ### 5. Change the nameservers at Namecheap
 
 Not before the 48 hours of step 2 are over. Run the DS check of step 2
-once more; it must say `NOERROR` and `ANSWER: 0`.
+once more; it must say `NOERROR` and `ANSWER: 0`. Run the resolver
+checks of step 2, point 3, too: no resolver may still show a DS line
+or answer `SERVFAIL`.
 
 1. Namecheap, Domain List, Manage, Domain tab, Nameservers: choose
    **Custom DNS**, enter the two Cloudflare nameservers exactly as
@@ -456,8 +506,11 @@ already stored.
   BasicDNS**. Then check under Advanced DNS that the records of the
   table above are still there and add any that are missing. If step 11
   has been done, first remove the DS record at Namecheap, confirm with
-  the check of step 2 that it is gone and wait 48 hours. The same
-  remark about GitHub's certificate applies.
+  the check of step 2 that it is gone and wait 48 hours. Leave DNSSEC
+  switched on at Cloudflare during that wait, so the zone stays signed
+  while resolvers forget the DS record; switched off at the same time,
+  it causes the partial outage described in step 2. The same remark
+  about GitHub's certificate applies.
 - Delete the collected data: `npx wrangler d1 delete notesankify-pings`.
 
 ## Changing the Worker
