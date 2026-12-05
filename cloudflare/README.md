@@ -169,16 +169,22 @@ So do this at a quiet hour, and read the checks below before starting.
    validation if the same question with `+cd` added (checking
    disabled) succeeds. A DS line shows the resolver still holds the old
    record; its second column is the seconds left.
-4. If `SERVFAIL` shows up: switching DNSSEC back on does not reliably
+4. Straight after the DS check passes, flush the domain at Google and
+   Cloudflare, without waiting for failures: record types DS, DNSKEY
+   and A for `notesankify.com`, and A for `www.notesankify.com`.
+   https://developers.google.com/speed/public-dns/cache (CAPTCHA) and
+   https://one.one.one.one/purge-cache/ (no CAPTCHA). On 5 December
+   2026 this ended the failures on Google's and Cloudflare's resolvers
+   within minutes; only Quad9, which was not flushed, kept failing
+   until its copy ran out.
+
+   If `SERVFAIL` shows up: switching DNSSEC back on does not reliably
    restore service. It only helps if Namecheap signs again with the
    same key as before (the old key tag, 6883 here), which is not known;
    with a new key the same resolvers keep failing and the outage has to
-   be gone through a second time later. Leave it off and wait the
-   cached record out. Anyone can ask Google and Cloudflare to drop
-   their cached copy for the domain (record types DS and A):
-   https://developers.google.com/speed/public-dns/cache and
-   https://one.one.one.one/purge-cache/ . Both pages have a CAPTCHA.
-   Repeat point 3 every hour or so until it is clean everywhere.
+   be gone through a second time later. Leave it off, flush again if
+   Google or Cloudflare still fail, and wait the rest out. Repeat
+   point 3 every hour or so until it is clean everywhere.
 5. Wait at least 48 hours from the moment the DS check first passed.
    The record is cached for up to a day; the rest is margin. Before
    step 5, point 3 must be clean on every resolver.
